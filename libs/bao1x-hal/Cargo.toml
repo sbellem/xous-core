@@ -108,6 +108,8 @@ board-baosor = [
 ] # Precursor form factor
 loader-baosor = []
 board-dabao = ["utralib/bao1x"] # Dev board form factor
+# The boot key reference in the IFR is a hash of the key block of boot0 (one entry).
+ifr-keyblock-hash = ["bao1x-api/ifr-keyblock-hash"]
 loader-dabao = []
 verilator-only = ["utralib/bao1x"]
 mpw = ["utralib/bao1x"]

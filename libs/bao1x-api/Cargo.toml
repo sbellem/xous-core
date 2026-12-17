@@ -35,6 +35,9 @@ key-testing = []
 # is *not* the primary design intent of this key, so this is probably more an inconvenience to
 # a determined hacker than an actual barrier.
 erase-swap-on-dev = []
+# The reference of the boot keys in the IFR is one entry with a hash of the key block of boot0,
+# not one entry for each key. See `IFR_KEYBLOCK_HASH_WORD`.
+ifr-keyblock-hash = []
 
 std = ["derive-rkyv", "xous-names", "xous-ipc"]
 derive-rkyv = ["rkyv"]

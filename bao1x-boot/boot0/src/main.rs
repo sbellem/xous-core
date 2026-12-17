@@ -334,21 +334,31 @@ fn mutual_distrust(block_start: usize, slot_mgr: &bao1x_hal::acram::SlotManager,
     // The IFR (indelible) copy is weird, because the highest byte doesn't match (it's actually a flag that
     // indicates the region has to be write protected). Thus, the IFR keys are a set of four, disjointed
     // 31-byte memory areas, plus a collection of 4 bytes that correspond to the missing MSB.
-    let ifr_keys = [
-        unsafe { core::slice::from_raw_parts(0x6040_01A0 as *const u8, 31) },
-        unsafe { core::slice::from_raw_parts(0x6040_01C0 as *const u8, 31) },
-        unsafe { core::slice::from_raw_parts(0x6040_01E0 as *const u8, 31) },
-        unsafe { core::slice::from_raw_parts(0x6040_0200 as *const u8, 31) },
-    ];
-    let ifr_msb = unsafe { core::slice::from_raw_parts(0x6040_0240 as *const u8, 4) };
+    #[cfg(not(feature = "ifr-keyblock-hash"))]
+    let ifr_keys =
+        bao1x_api::IFR_REFKEY_WORDS.map(|w| unsafe { core::slice::from_raw_parts(w as *const u8, 31) });
+    #[cfg(not(feature = "ifr-keyblock-hash"))]
+    let ifr_msb = unsafe { core::slice::from_raw_parts(bao1x_api::IFR_REFKEY_MSB_WORD as *const u8, 4) };
+    // `ifr-keyblock-hash`: the IFR holds a hash and not the keys. The reference keys are the keys
+    // in the key block of boot0, which `compare_refkeys()` compared with the hash before this
+    // point. When that compare failed, the secrets and the collateral are erased already.
+    // safety: the start of the boot0 partition, which is always mapped
+    #[cfg(feature = "ifr-keyblock-hash")]
+    let ref_block: &bao1x_api::signatures::SignatureInFlash = unsafe {
+        (bao1x_api::BOOT0_START as *const bao1x_api::signatures::SignatureInFlash).as_ref().unwrap()
+    };
     let mut any_matches = HardenedBool::FALSE;
     bollard!(die, 4);
-    for (i, &ifr_key) in ifr_keys.iter().enumerate() {
+    for i in 0..sig_block.sealed_data.pubkeys.len() {
         bollard!(die, 4);
         for boot1_key in sig_block.sealed_data.pubkeys.iter() {
             csprng.random_delay();
             bollard!(die, 4);
-            if ifr_key == &boot1_key.pk[..31] && ifr_msb[i] == boot1_key.pk[31] {
+            #[cfg(not(feature = "ifr-keyblock-hash"))]
+            let is_reference = ifr_keys[i] == &boot1_key.pk[..31] && ifr_msb[i] == boot1_key.pk[31];
+            #[cfg(feature = "ifr-keyblock-hash")]
+            let is_reference = ref_block.sealed_data.pubkeys[i].pk == boot1_key.pk;
+            if is_reference {
                 any_matches = HardenedBool::TRUE;
                 // crate::println!("Got IFR match");
                 break;

@@ -91,6 +91,49 @@ pub const IFR_LEN: usize = 0x400;
 /// It contains the lot ID, wafer ID, and wafer x/y position of the die.
 pub const IFR_CP_ID_BASE: usize = 0x6040_00A0;
 
+/// The IFR entries that hold the reference of the boot keys in the layout with one entry for
+/// each key: bytes 0 to 30 of key `i` are in `IFR_REFKEY_WORDS[i]`, and byte 31 of key `i` is
+/// byte `i` of `IFR_REFKEY_MSB_WORD`. Byte 31 of an IFR entry is its write-lock flag, thus it
+/// cannot hold a key byte.
+pub const IFR_REFKEY_WORDS: [usize; 4] =
+    [IFR_BASE + 0x1A0, IFR_BASE + 0x1C0, IFR_BASE + 0x1E0, IFR_BASE + 0x200];
+pub const IFR_REFKEY_MSB_WORD: usize = IFR_BASE + 0x240;
+
+/// `ifr-keyblock-hash`: the IFR entry that holds the reference of the boot keys as a hash.
+///
+/// Layout of the entry (32 bytes):
+///   - bytes 0 to 29: the first `IFR_KEYBLOCK_HASH_LEN` bytes of the hash of the key block of boot0 (see
+///     `KEYBLOCK_HASH_DOMAIN` for the input).
+///   - byte 30: zero. boot0 does not read it. The value `0x96` in byte 30 is the READ lock of an IFR entry
+///     (each read then gives zeros), thus a hash byte there makes 1 key block in 256 not usable.
+///   - byte 31: the write-lock flag of the entry (`0x3a`). It holds no hash byte.
+///
+/// One entry replaces the five entries of the layout with one entry for each key. The same
+/// entry format can hold a different hash, for example an expected hash of the boot code.
+///
+/// Entry 7 (`0x0E0`) is the entry that our tests on silicon used. The address is this one
+/// constant: a different free entry needs no other change.
+pub const IFR_KEYBLOCK_HASH_WORD: usize = IFR_BASE + 0x0E0;
+/// 30 bytes = 240 bits of SHA-512. A second preimage needs 2^240 operations.
+pub const IFR_KEYBLOCK_HASH_LEN: usize = 30;
+/// The first input of the hash. It makes the value different from each other SHA-512 of the
+/// same bytes. The remaining input is, in this sequence: the field `pubkeys` of the signature
+/// block (four keys, each key then its tag), the field `pq_enabled` (four bytes, as stored),
+/// the field `pubkeys_pq` (four keys, each key then its tag).
+pub const KEYBLOCK_HASH_DOMAIN: &[u8] = b"bao1x-keyblock-v1";
+const _: () = assert!(IFR_KEYBLOCK_HASH_LEN == SLOT_ELEMENT_LEN_BYTES - 2); // not the two lock bytes
+const _: () = assert!(IFR_KEYBLOCK_HASH_WORD % SLOT_ELEMENT_LEN_BYTES == 0);
+const _: () = assert!(IFR_KEYBLOCK_HASH_WORD + SLOT_ELEMENT_LEN_BYTES <= IFR_BASE + IFR_LEN);
+// The entry of the hash is not an entry of the layout with one entry for each key.
+const _: () = {
+    assert!(IFR_KEYBLOCK_HASH_WORD != IFR_REFKEY_MSB_WORD);
+    let mut i = 0;
+    while i < IFR_REFKEY_WORDS.len() {
+        assert!(IFR_KEYBLOCK_HASH_WORD != IFR_REFKEY_WORDS[i]);
+        i += 1;
+    }
+};
+
 #[bitfield(u32)]
 #[derive(PartialEq, Eq, Debug)]
 pub struct DataSlotAccess {

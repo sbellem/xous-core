@@ -35,5 +35,8 @@ bao1x = [
 # turns on a bunch of developer debug features. No production build should have this feature activated!
 unsafe-dev = []
 print-ifr = []
+# The boot key reference in the IFR is a hash of the key block of boot0 (one entry, 30 bytes),
+# not one entry for each key. A chip must have the entry before the first start of this boot0.
+ifr-keyblock-hash = ["bao1x-hal/ifr-keyblock-hash", "bao1x-api/ifr-keyblock-hash"]
 
 default = ["bao1x"]

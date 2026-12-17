@@ -549,6 +549,7 @@ pub fn glitch_handler(attacks_since_boot: u32) {
 /// check that pub keys in the images match those burned into the indelible key area
 /// glitch_safety: I'd imagine that glitching in this routine would lead to good_compare being `false`,
 /// so no additional hardening is done.
+#[cfg(not(feature = "ifr-keyblock-hash"))]
 pub fn compare_refkeys(
     owc: &OneWayCounter,
     slot_mgr: &crate::acram::SlotManager,
@@ -573,13 +574,9 @@ pub fn compare_refkeys(
     // The IFR (indelible) copy is weird, because the highest byte doesn't match (it's actually a flag that
     // indicates the region has to be write protected). Thus, the IFR keys are a set of four, disjointed
     // 31-byte memory areas, plus a collection of 4 bytes that correspond to the missing MSB.
-    let ifr_keys = [
-        unsafe { core::slice::from_raw_parts(0x6040_01A0 as *const u8, 31) },
-        unsafe { core::slice::from_raw_parts(0x6040_01C0 as *const u8, 31) },
-        unsafe { core::slice::from_raw_parts(0x6040_01E0 as *const u8, 31) },
-        unsafe { core::slice::from_raw_parts(0x6040_0200 as *const u8, 31) },
-    ];
-    let ifr_msb = unsafe { core::slice::from_raw_parts(0x6040_0240 as *const u8, 4) };
+    let ifr_keys =
+        bao1x_api::IFR_REFKEY_WORDS.map(|w| unsafe { core::slice::from_raw_parts(w as *const u8, 31) });
+    let ifr_msb = unsafe { core::slice::from_raw_parts(bao1x_api::IFR_REFKEY_MSB_WORD as *const u8, 4) };
     for (i, (boot0_key, ref_key)) in pk_src.sealed_data.pubkeys.iter().zip(ifr_keys).enumerate() {
         bollard!(die, 4);
         if ref_key != &boot0_key.pk[..31] || ifr_msb[i] != boot0_key.pk[31] {
@@ -588,6 +585,17 @@ pub fn compare_refkeys(
         }
     }
     csprng.random_delay();
+    refkeys_verdict(good_compare, owc, csprng, fail_counter)
+}
+
+/// The end of `compare_refkeys`, the same for each layout of the reference: a compare that
+/// failed increases `fail_counter` and starts the erase of the secrets.
+fn refkeys_verdict(
+    good_compare: HardenedBool,
+    owc: &OneWayCounter,
+    csprng: &mut Csprng,
+    fail_counter: usize,
+) -> HardenedBool {
     match good_compare.is_true() {
         Some(false) => {
             bollard!(die, 4);
@@ -608,4 +616,91 @@ pub fn compare_refkeys(
     }
     bollard!(die, 4);
     good_compare
+}
+
+/// How many times `compare_refkeys` calculates the hash of the key block and compares it with
+/// the IFR entry. One compare of one value is one point for a fault. With two, a fault must
+/// operate two times, with a random delay between the two.
+#[cfg(feature = "ifr-keyblock-hash")]
+const KEYBLOCK_COMPARES: usize = 2;
+#[cfg(feature = "ifr-keyblock-hash")]
+const _: () = assert!(KEYBLOCK_COMPARES >= 2);
+
+/// The value that IFR entry `IFR_KEYBLOCK_HASH_WORD` must hold for the key block in `sealed`.
+/// The input is in `bao1x_api::KEYBLOCK_HASH_DOMAIN`. The tags, the flag `pq_enabled` and the
+/// post-quantum keys are a part of the input: the layout with one IFR entry for each key has no
+/// reference for them. The length of the IFR entry does not change when the keys become longer.
+///
+/// This function is in each build, not only with the feature `ifr-keyblock-hash`: a
+/// provisioning tool that runs below a boot0 of the other layout can calculate the value.
+pub fn keyblock_hash(sealed: &bao1x_api::signatures::SealedFields) -> [u8; bao1x_api::IFR_KEYBLOCK_HASH_LEN] {
+    use digest::Digest;
+    let mut h = sha2_bao1x::Sha512::new();
+    h.update(bao1x_api::KEYBLOCK_HASH_DOMAIN);
+    h.update(bytemuck::bytes_of(&sealed.pubkeys));
+    h.update(&sealed.pq_enabled.to_le_bytes());
+    h.update(bytemuck::bytes_of(&sealed.pubkeys_pq));
+    let full = h.finalize();
+    let mut out = [0u8; bao1x_api::IFR_KEYBLOCK_HASH_LEN];
+    out.copy_from_slice(&full[..bao1x_api::IFR_KEYBLOCK_HASH_LEN]);
+    out
+}
+
+/// `ifr-keyblock-hash`: check that the keys of the image at `pubkey_ptr` are the reference keys.
+///
+/// The reference is one IFR entry: the hash of the key block of boot0. Two conditions:
+///   1. The hash of the key block of boot0 is the value in the IFR entry. Then the key block of boot0 is the
+///      reference, and it holds the four keys.
+///   2. Each key of the image is the key of boot0 in the same position. For boot0 itself this condition is
+///      true by definition. The compare is of the keys only, not of the tags, as in the layout with one IFR
+///      entry for each key.
+///
+/// The IFR entry stays the root of the trust. A key block of boot0 that was changed (for
+/// example through a defect of the access control of the boot0 partition) does not agree with
+/// the hash, and the result is the erase of the secrets. Condition 1 is examined in each call,
+/// thus the compare of the boot1 keys does not rely on the result of an earlier call. No key of
+/// boot0 is a reference before condition 1 is true.
+///
+/// There is no compare with the key copies in the data slots.
+///
+/// An IFR entry that is empty (zeros) never agrees, thus a chip without the entry erases its
+/// secrets. The provisioning tool must write the entry before the first start of such a boot0.
+#[cfg(feature = "ifr-keyblock-hash")]
+pub fn compare_refkeys(
+    owc: &OneWayCounter,
+    _slot_mgr: &crate::acram::SlotManager,
+    csprng: &mut Csprng,
+    pubkey_ptr: *const bao1x_api::signatures::SignatureInFlash,
+    fail_counter: usize,
+) -> HardenedBool {
+    use bao1x_api::signatures::SignatureInFlash;
+    // safety: the two pointers are the starts of ReRAM partitions, which are always mapped
+    let boot0: &SignatureInFlash =
+        unsafe { (bao1x_api::BOOT0_START as *const SignatureInFlash).as_ref().unwrap() };
+    let pk_src: &SignatureInFlash = unsafe { pubkey_ptr.as_ref().unwrap() };
+    // safety: the IFR is memory-mapped ReRAM, and a const assertion proves the entry is inside it
+    let reference = unsafe {
+        core::slice::from_raw_parts(
+            bao1x_api::IFR_KEYBLOCK_HASH_WORD as *const u8,
+            bao1x_api::IFR_KEYBLOCK_HASH_LEN,
+        )
+    };
+    let mut good_compare = HardenedBool::TRUE;
+    for _ in 0..KEYBLOCK_COMPARES {
+        bollard!(die, 4);
+        csprng.random_delay();
+        if keyblock_hash(&boot0.sealed_data)[..] != *reference {
+            bollard!(die, 4);
+            good_compare = HardenedBool::FALSE;
+        }
+    }
+    for (image_key, ref_key) in pk_src.sealed_data.pubkeys.iter().zip(boot0.sealed_data.pubkeys.iter()) {
+        bollard!(die, 4);
+        if image_key.pk != ref_key.pk {
+            bollard!(die, 4);
+            good_compare = HardenedBool::FALSE;
+        }
+    }
+    csprng.random_delay();
+    refkeys_verdict(good_compare, owc, csprng, fail_counter)
 }
